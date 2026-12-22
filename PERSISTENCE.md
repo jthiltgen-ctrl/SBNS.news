@@ -230,3 +230,27 @@ repair, never an automatic destructive down migration.
 Migrations move forward; there is no automatic destructive down migration. A failing D1 migration is rolled back while earlier successful migrations remain applied.
 
 Before live editorial data exists, a broken initial staging migration should be fixed and reapplied. Recreating the staging database is an exceptional manual recovery action and must never happen automatically. Once durable editorial data exists, destructive recreation is not a normal recovery path.
+
+## Private Research Records (migration 0007)
+
+`0007_private_research_records.sql` adds `research_records` and
+`research_record_revisions` to the protected admin D1 database. Record content
+is read and written only by the authenticated human-editor API under
+`/api/admin/research-records/:slug`; it has no public Worker route or static
+content source. The schema pins `publication_status` to `unpublished`.
+
+The full structured document is stored as validated JSON because a Research
+Record combines narrative sections with linked source, evidence, claim,
+hypothesis, legal-authority, recovery-mechanism, records-request, response,
+transaction, and update collections. Application validation bounds each entry
+and the total request. A save checks `expected_version`, writes the new record
+and revision snapshot in one D1 batch, and appends an audit event. Database
+triggers reject revision updates or deletes. Original evidence bytes remain
+outside the repository and record JSON.
+
+Local schema checks use isolated Wrangler D1 state. They never apply this
+migration remotely. The existing protected admin deployment workflow applies
+pending migrations only after an approved, qualifying push to `main`; merging
+or deploying remains a separate authorization step. See
+[`docs/RESEARCH-RECORDS.md`](docs/RESEARCH-RECORDS.md) for the UI contract and
+content handling boundary.

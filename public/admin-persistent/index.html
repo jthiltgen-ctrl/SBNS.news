@@ -37,7 +37,7 @@
           <p class="rail-overline">DESK RAIL <span>01 / 03</span></p>
           <h2>Assignment Desk</h2>
           <p class="rail-note">Find the next item that needs an editor. Counts reflect the loaded desk list.</p>
-          <nav aria-label="Desk navigation"><a class="rail-current" href="#assignment-heading" aria-current="page">Queue <span aria-hidden="true">↗</span></a><a href="#watchdesk-heading">Watchdesk wire <span aria-hidden="true">↗</span></a></nav>
+          <nav aria-label="Desk navigation"><a class="rail-current" href="#assignment-heading" aria-current="page">Queue <span aria-hidden="true">↗</span></a><a href="#watchdesk-heading">Watchdesk wire <span aria-hidden="true">↗</span></a><a id="open-research-record" href="#research-record-heading">Research records <span aria-hidden="true">↗</span></a></nav>
           <div class="rail-controls">
             <label for="queue-search">Search loaded assignments</label>
             <input id="queue-search" type="search" autocomplete="off" placeholder="Title, institution, topic, URL…">
@@ -48,6 +48,7 @@
           </div>
           <div class="rail-counts" id="queue-counts" aria-label="Loaded queue counts"></div>
           <button id="new-intake" class="new-intake" type="button">+ NEW INTAKE</button>
+          <button id="open-research-record-mobile" class="new-intake research-open" type="button">OPEN RESEARCH RECORD</button>
         </aside>
 
         <section class="assignment-surface" aria-labelledby="assignment-heading">
@@ -87,6 +88,14 @@
     <section id="detail-view" class="story-file" aria-label="Story file" hidden>
       <button class="back" type="button">← Assignment Desk</button>
       <div id="detail"></div>
+    </section>
+
+    <section id="research-record-view" class="single-surface research-record" aria-labelledby="research-record-heading" hidden>
+      <button class="back" type="button">← Assignment Desk</button>
+      <div class="surface-heading"><div><p class="section-index">RESEARCH RECORD / PRIVATE EDITORIAL WORKSPACE</p><h2 id="research-record-heading" tabindex="-1">Research Records</h2></div><p class="surface-note">Authorized editorial workspace for unpublished working records.</p></div>
+      <div class="research-private-banner" role="status"><strong>UNPUBLISHED · AUTHORIZED EDITORS ONLY</strong><span>Served only by the authenticated admin API. There is no public page, feed, sitemap entry, or document download.</span></div>
+      <div id="research-record-status" class="queue-status" role="status" aria-live="polite">Loading private record…</div>
+      <div id="research-record-content"></div>
     </section>
   </main>
   <script type="module" src="admin.js"></script>

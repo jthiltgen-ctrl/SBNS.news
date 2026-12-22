@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPair, SignJWT, exportJWK, createLocalJWKSet, jwtVerify } from "jose";
 import { verifyAccessRequest, verifyAccessServiceRequest } from "../src/access-auth.js";
 import { createAdminHandler } from "../src/admin-index.js";
+import { ledgerSummary, validateResearchDocument } from "../src/research-records.js";
 
 const actor = { actorType: "editor", actorId: "editor@example.com", email: "editor@example.com" };
 const COMMANDS = new Set(["check", "test"]);
@@ -14,7 +15,7 @@ class FakeStatement {
   async first(column){const row=this.db.all(this.sql,this.values)[0]??null;return column&&row?row[column]:row}
 }
 class FakeDB {
-  constructor(){this.s={intakes:[],analyses:[],drafts:[],decisions:[],audit:[],idem:[],jobs:[],sources:[],claims:[],claimSources:[]};this.failAudit=false}
+  constructor(){this.s={intakes:[],analyses:[],drafts:[],decisions:[],audit:[],idem:[],jobs:[],sources:[],claims:[],claimSources:[],researchRecords:[],researchRevisions:[]};this.failAudit=false}
   prepare(sql){return new FakeStatement(this,sql)}
   async batch(statements){const before=structuredClone(this.s);try{const out=[];for(const statement of statements)out.push(await statement.run());return out}catch(error){this.s=before;throw error}}
   run(sql,v){
@@ -24,6 +25,9 @@ class FakeDB {
     if(sql.startsWith("INSERT INTO editorial_decisions")){this.s.decisions.push({id:v[0],intake_id:v[1],draft_id:v[2],decision:v[3],decided_by:v[4],decided_at:v[5],notes:v[6]});return {success:true}}
     if(sql.startsWith("INSERT INTO audit_events")){if(this.failAudit)throw new Error("synthetic audit failure");this.s.audit.push({id:v[0],actor_type:v[1],actor_id:v[2],action:v[3],entity_type:v[4],entity_id:v[5],metadata_json:v[6],created_at:v[7]});return {success:true}}
     if(sql.startsWith("INSERT INTO idempotency_records")){this.s.idem.push({key:v[0],actor_id:v[1],operation:v[2],request_hash:v[3],response_status:v[4],response_json:v[5],created_at:v[6]});return {success:true}}
+    if(sql.startsWith("INSERT INTO research_records")){if(this.s.researchRecords.some((x)=>x.slug===v[1]))throw new Error("UNIQUE constraint failed: research_records.slug");this.s.researchRecords.push({id:v[0],slug:v[1],title:v[2],subtitle:v[3],classification:v[4],jurisdiction:v[5],research_initiated_at:v[6],last_material_update_at:v[7],last_verified_at:v[8],research_status:v[9],editorial_status:v[10],publication_status:"unpublished",responsible_editor:v[11],version:1,document_json:v[12],created_at:v[13],created_by:v[14],updated_at:v[15],updated_by:v[16]});return {success:true}}
+    if(sql.startsWith("INSERT INTO research_record_revisions")){const initial=v.length===7;const revision=initial?1:v[2];const offset=initial?2:3;if(this.s.researchRevisions.some((x)=>x.record_id===v[1]&&x.revision===revision))throw new Error("UNIQUE constraint failed: research_record_revisions.record_id, research_record_revisions.revision");this.s.researchRevisions.push({id:v[0],record_id:v[1],revision,metadata_json:v[offset],document_json:v[offset+1],change_note:v[offset+2],created_at:v[offset+3],created_by:v[offset+4]});return {success:true}}
+    if(sql.startsWith("UPDATE research_records SET")){const row=this.s.researchRecords.find((x)=>x.id===v[12]);if(!row||row.version!==v[13]||row.publication_status!=="unpublished")return {success:true,meta:{changes:0}};Object.assign(row,{title:v[0],subtitle:v[1],classification:v[2],jurisdiction:v[3],last_material_update_at:v[4],last_verified_at:v[5],research_status:v[6],editorial_status:v[7],responsible_editor:v[8],version:row.version+1,document_json:v[9],updated_at:v[10],updated_by:v[11]});return {success:true,meta:{changes:1}}}
     if(sql.startsWith("UPDATE intakes SET updated_at")){const row=this.s.intakes.find((x)=>x.id===v[1]);if(row)row.updated_at=v[0];return {success:true}}
     if(sql.startsWith("UPDATE intakes SET status = ?")){const row=this.s.intakes.find((x)=>x.id===v[2]);if(row){row.status=v[0];row.updated_at=v[1]}return {success:true}}
     if(sql.startsWith("UPDATE analysis_jobs SET state='queued'")){const row=this.s.jobs.find((x)=>x.id===v[2]&&x.intake_id===v[3]);if(row){row.state="queued";row.enqueued_at=v[0];row.updated_at=v[1]}return {success:true}}
@@ -32,6 +36,9 @@ class FakeDB {
     throw new Error(`Unhandled run: ${sql}`)
   }
   all(sql,v){
+    if(sql.startsWith("SELECT id, slug, title, subtitle, classification, jurisdiction, research_initiated_at"))return this.s.researchRecords.map(({id,slug,title,subtitle,classification,jurisdiction,research_initiated_at,last_material_update_at,last_verified_at,research_status,editorial_status,publication_status,responsible_editor,version,created_at,updated_at})=>({id,slug,title,subtitle,classification,jurisdiction,research_initiated_at,last_material_update_at,last_verified_at,research_status,editorial_status,publication_status,responsible_editor,version,created_at,updated_at}));
+    if(sql.startsWith("SELECT * FROM research_records WHERE slug = ?"))return this.s.researchRecords.filter((x)=>x.slug===v[0]);
+    if(sql.startsWith("SELECT revision, change_note, created_at, created_by FROM research_record_revisions"))return this.s.researchRevisions.filter((x)=>x.record_id===v[0]).sort((a,b)=>b.revision-a.revision).slice(0,100).map(({revision,change_note,created_at,created_by})=>({revision,change_note,created_at,created_by}));
     if(sql.startsWith("SELECT packet.* FROM echo_packets"))return [];
     if(sql.startsWith("SELECT id, created_at FROM audit_events WHERE action = 'echo.candidate_package_bound'"))return [];
     if(sql.startsWith("SELECT * FROM idempotency_records"))return this.s.idem.filter((x)=>x.actor_id===v[0]&&x.operation===v[1]&&x.key===v[2]);
@@ -82,6 +89,35 @@ async function apiTests(){
   let handler=app(db,async()=>{throw new Error("AUTH_REQUIRED")});let response=await call(handler,db,"/api/admin/session");pass(response.status===401,"missing auth");
   handler=app(db,async()=>{throw new Error("AUTH_REQUIRED")});response=await call(handler,db,"/api/admin/session");pass((await body(response)).error.code==="AUTH_REQUIRED","invalid auth");
   handler=app(db);response=await call(handler,db,"/api/admin/session");pass(response.status===200,"valid actor");const session=await body(response);pass(session.actor.email===actor.email&&!JSON.stringify(session).includes("jwt"),"session/no JWT");
+  const researchCollection="/api/admin/research-records";
+  const researchIdentity={slug:"synthetic-record",title:"Synthetic Research Record",subtitle:"Synthetic private outline",classification:"Investigative Research Record",jurisdiction:"Synthetic jurisdiction",research_initiated_at:"2026-12-03",responsible_editor:"editor@example.com"};
+  const researchPath=researchCollection+"/"+researchIdentity.slug;
+  handler=app(db,async()=>{throw new Error("AUTH_REQUIRED")});response=await call(handler,db,researchCollection);pass(response.status===401&&response.headers.get("cache-control")==="no-store","private Research Record list rejects unauthenticated access without caching");
+  handler=app(db);response=await call(handler,db,researchCollection);pass(response.status===200&&(await body(response)).records.length===0,"empty private record list is available to authenticated editor");
+  response=await call(handler,db,researchPath);pass(response.status===404,"uninitialized private record is not treated as public content");
+  pass((await call(handler,db,researchCollection,{method:"POST",body:{...researchIdentity,publication_status:"published"}})).status===400,"record creation cannot set publication status");
+  pass((await call(handler,db,researchCollection,{method:"POST",body:{...researchIdentity,research_initiated_at:"2026-02-30"}})).status===400,"invalid calendar date is rejected");
+  response=await call(handler,db,researchCollection,{method:"POST",body:researchIdentity});const researchCreated=await body(response);pass(response.status===201&&researchCreated.record.publication_status==="unpublished","editor creates a private unpublished record outline");
+  pass(researchCreated.record.document.sections.length===18&&researchCreated.record.document.evidence.length===0,"record outline includes all sections without asserting findings");
+  pass(response.headers.get("cache-control")==="no-store"&&response.headers.get("x-robots-tag")==="noindex, nofollow, noarchive","private record response is not cached or indexed");
+  response=await call(handler,db,researchPath);pass(response.status===200&&(await body(response)).record.slug==="synthetic-record","only authenticated editor API retrieves record");
+  response=await call(handler,db,researchCollection,{method:"POST",body:researchIdentity});pass(response.status===200&&(await body(response)).created===false,"record initialization is idempotent");
+  const revisedDocument=structuredClone(researchCreated.record.document);revisedDocument.introduction="Synthetic editor test text.";revisedDocument.sections[0].status="draft";revisedDocument.sections[0].body="Synthetic test body.";
+  const researchMetadata={title:"Synthetic Research Record",subtitle:"Synthetic private outline",classification:"Investigative Research Record",jurisdiction:"Synthetic jurisdiction",last_material_update_at:"2026-12-22",last_verified_at:null,research_status:"in_progress",editorial_status:"editorial_review_required",responsible_editor:"editor@example.com"};
+  const saveResearch=(expectedVersion,document=revisedDocument,metadata=researchMetadata)=>call(handler,db,researchPath,{method:"PUT",body:{expected_version:expectedVersion,metadata,document,change_note:"Synthetic test revision; no investigative claims."}});
+  response=await saveResearch(1);const researchSaved=await body(response);pass(response.status===200&&researchSaved.record.version===2&&researchSaved.record.publication_status==="unpublished","editor save creates an unpublished versioned revision");
+  response=await call(handler,db,researchPath+"/revisions");const researchHistory=await body(response);pass(response.status===200&&researchHistory.revisions.length===2&&researchHistory.revisions[0].revision===2,"append-only revision history is available to editor");
+  pass((await saveResearch(1)).status===409,"stale editor save is rejected");
+  const invalidDocument=structuredClone(revisedDocument);invalidDocument.sections[0].title="Changed section";pass((await saveResearch(2,invalidDocument)).status===400,"invalid record structure is rejected server-side");
+  pass((await saveResearch(2,revisedDocument,{...researchMetadata,publication_status:"published"})).status===400,"editor cannot change publication status");
+  pass((await call(handler,db,"/api/admin/research-records/unknown")).status===404,"unknown record slug is denied");
+  pass((await call(handler,db,"/api/research-records/"+researchIdentity.slug)).status===404,"non-admin API path cannot retrieve private content");
+  pass(validateResearchDocument(revisedDocument)===null,"structured record schema accepts valid document");
+  const invalidTransactionDocument=structuredClone(revisedDocument);invalidTransactionDocument.financial_transactions=[{id:"cost-1",classification:"corrective_legal",causation_assessment:"supported",amount_paid:100,unsupported_field:"ignored"}];pass(validateResearchDocument(invalidTransactionDocument)!==null,"unsupported financial transaction fields are rejected");
+  const invalidCausationDocument=structuredClone(revisedDocument);invalidCausationDocument.financial_transactions=[{id:"cost-1",classification:"corrective_legal",causation_assessment:"assumed",amount_paid:100}];pass(validateResearchDocument(invalidCausationDocument)!==null,"unverified financial causation cannot enter the supported ledger class");
+  pass(ledgerSummary([]).established===false&&ledgerSummary([]).gross===null,"unquantified corrective expense remains Not yet established");
+  const ledger=ledgerSummary([{classification:"corrective_legal",causation_assessment:"supported",amount_paid:100},{classification:"reimbursement",causation_assessment:"supported",amount_paid:20},{classification:"ordinary_cost_offset",causation_assessment:"supported",amount_paid:10},{classification:"corrective_legal",causation_assessment:"unverified",amount_paid:900}]);
+  pass(ledger.gross===100&&ledger.reimbursements===20&&ledger.offsets===10&&ledger.net===70,"supported financial totals exclude unverified costs and calculate offsets");
   response=await call(handler,db,"/api/admin/discovery/search?q=%28a%20OR%20b%29");pass(response.status===400&&(await body(response)).error.code==="INVALID_DISCOVERY_QUERY","invalid search is rejected before network access");
   const create=(payload,key="i1")=>call(handler,db,"/api/admin/intakes",{method:"POST",body:payload,headers:{"Idempotency-Key":key}});
   response=await create({submitted_url:"https://example.com/report",submitter_note:"note"});const created=await body(response);pass(response.status===201,"create intake");const id=created.intake.id;
@@ -146,6 +182,7 @@ async function machineHealthTests(){
   pass((await callHealth("/api/admin/session",machine)).status===401,"service token cannot become an editor session");
   pass((await callHealth("/api/admin/intakes",machine)).status===401,"service token cannot read editorial queue");
   pass((await callHealth("/api/admin/intakes",machine,env,"POST")).status===401,"service token cannot write editorial queue");
+  pass((await callHealth("/api/admin/research-records/synthetic-record",machine)).status===401,"service token cannot read private Research Record content");
   pass((await callHealth("/api/admin/watchdesk/status",machine)).status===401,"service token cannot read the human Watchdesk status route");
   response=await callHealth("/api/admin/watchdesk/status",human);
   pass(response.status===200&&(await response.json()).latest===null,"human editor can read Watchdesk status without private queue enumeration");

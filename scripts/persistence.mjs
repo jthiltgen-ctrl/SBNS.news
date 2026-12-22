@@ -12,8 +12,8 @@ const MIGRATIONS = path.join(ROOT, "migrations");
 const DATABASE = "SBNS_DB";
 const WRANGLER = path.join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 const COMMANDS = new Set(["check", "test"]);
-const TABLES = ["analyses", "analysis_jobs", "audit_events", "claim_sources", "claims", "echo_candidate_assessments", "echo_candidate_sources", "echo_candidates", "echo_decisions", "echo_jobs", "echo_packet_intakes", "echo_packets", "echo_rights_assessments", "editorial_decisions", "editorial_drafts", "idempotency_records", "intakes", "monitoring_events", "publication_attempts", "sbns_meta", "sources", "watchdesk_run_lock", "watchdesk_runs", "watchdesk_source_candidates"];
-const INDEXES = ["idx_analyses_intake_created", "idx_analysis_jobs_active_intake", "idx_analysis_jobs_intake_created", "idx_analysis_jobs_state_updated", "idx_audit_events_entity_created", "idx_claims_analysis", "idx_claims_intake", "idx_echo_assessments_candidate_revision", "idx_echo_candidates_packet_state", "idx_echo_decisions_packet_decided", "idx_echo_jobs_active_packet", "idx_echo_jobs_state_updated", "idx_echo_packet_intakes_intake", "idx_echo_packet_intakes_primary", "idx_echo_packets_issue_revision", "idx_echo_packets_state_updated", "idx_echo_rights_candidate_asset", "idx_echo_sources_assessment_role", "idx_echo_sources_intake_source", "idx_editorial_decisions_intake_decided", "idx_editorial_drafts_intake_revision", "idx_idempotency_actor_created", "idx_intakes_origin_submitted", "idx_intakes_status_updated", "idx_monitoring_events_status_checked", "idx_monitoring_events_story_checked", "idx_publication_attempts_intake_started", "idx_sources_intake", "idx_sources_normalized_url", "idx_watchdesk_runs_started", "idx_watchdesk_source_candidates_status_activity"];
+const TABLES = ["analyses", "analysis_jobs", "audit_events", "claim_sources", "claims", "echo_candidate_assessments", "echo_candidate_sources", "echo_candidates", "echo_decisions", "echo_jobs", "echo_packet_intakes", "echo_packets", "echo_rights_assessments", "editorial_decisions", "editorial_drafts", "idempotency_records", "intakes", "monitoring_events", "publication_attempts", "research_record_revisions", "research_records", "sbns_meta", "sources", "watchdesk_run_lock", "watchdesk_runs", "watchdesk_source_candidates"];
+const INDEXES = ["idx_analyses_intake_created", "idx_analysis_jobs_active_intake", "idx_analysis_jobs_intake_created", "idx_analysis_jobs_state_updated", "idx_audit_events_entity_created", "idx_claims_analysis", "idx_claims_intake", "idx_echo_assessments_candidate_revision", "idx_echo_candidates_packet_state", "idx_echo_decisions_packet_decided", "idx_echo_jobs_active_packet", "idx_echo_jobs_state_updated", "idx_echo_packet_intakes_intake", "idx_echo_packet_intakes_primary", "idx_echo_packets_issue_revision", "idx_echo_packets_state_updated", "idx_echo_rights_candidate_asset", "idx_echo_sources_assessment_role", "idx_echo_sources_intake_source", "idx_editorial_decisions_intake_decided", "idx_editorial_drafts_intake_revision", "idx_idempotency_actor_created", "idx_intakes_origin_submitted", "idx_intakes_status_updated", "idx_monitoring_events_status_checked", "idx_monitoring_events_story_checked", "idx_publication_attempts_intake_started", "idx_research_record_revisions_record_revision", "idx_research_records_editorial_status", "idx_sources_intake", "idx_sources_normalized_url", "idx_watchdesk_runs_started", "idx_watchdesk_source_candidates_status_activity"];
 
 function fail(message) { throw new Error(message); }
 
@@ -62,7 +62,7 @@ async function schemaState(persist) {
 
 async function check() {
   const files = (await readdir(MIGRATIONS)).filter((file) => file.endsWith(".sql")).sort();
-  expect(same(files, ["0001_editorial_foundation.sql", "0002_admin_queue.sql", "0003_live_analysis.sql", "0004_watchdesk_runs.sql", "0005_echo_durable_contracts.sql", "0006_watchdesk_source_learning.sql"]), "Migration directory must contain 0001 through 0006");
+  expect(same(files, ["0001_editorial_foundation.sql", "0002_admin_queue.sql", "0003_live_analysis.sql", "0004_watchdesk_runs.sql", "0005_echo_durable_contracts.sql", "0006_watchdesk_source_learning.sql", "0007_private_research_records.sql"]), "Migration directory must contain 0001 through 0007");
   const migration = await readFile(path.join(MIGRATIONS, files[0]), "utf8");
   expect(migration.includes("PRAGMA foreign_keys = ON;"), "Migration must enable foreign keys");
   expect(!migration.includes("submission_contacts"), "Phase 1 must not create submission_contacts");
@@ -70,9 +70,9 @@ async function check() {
     const state = await schemaState(persist);
     expect(same(state.tables, TABLES), `Unexpected tables: ${state.tables.join(", ")}`);
     expect(same(state.indexes, INDEXES), `Unexpected indexes: ${state.indexes.join(", ")}`);
-    expect(state.version === "6", "schema_version must be 6");
+    expect(state.version === "7", "schema_version must be 7");
   });
-  console.log(`Persistence schema valid: 6 migrations, ${TABLES.length} tables, ${INDEXES.length} indexes, schema_version 6.`);
+  console.log(`Persistence schema valid: 7 migrations, ${TABLES.length} tables, ${INDEXES.length} indexes, schema_version 7.`);
 }
 
 async function test() {
@@ -82,7 +82,7 @@ async function test() {
     const now = "2026-08-19T21:30:00.000Z";
 
     const version = await execute(persist, "SELECT value FROM sbns_meta WHERE key='schema_version'");
-    pass(version[0]?.value === "6", "schema_version test failed");
+    pass(version[0]?.value === "7", "schema_version test failed");
 
     await execute(persist, `INSERT INTO intakes VALUES ('intake-1','editor','https://example.com/source','${now}',NULL,'submitted','not_started','${now}','${now}')`);
     const intake = await execute(persist, "SELECT * FROM intakes WHERE id='intake-1'");
@@ -149,6 +149,24 @@ async function test() {
     await execute(persist, `INSERT INTO audit_events VALUES ('audit-1','editor','editor@example.com','intake.created','intake','intake-1','{}','${now}')`);
     pass((await execute(persist, "SELECT action FROM audit_events WHERE id='audit-1'"))[0]?.action === "intake.created", "audit insert/read failed");
 
+    await execute(persist, `INSERT INTO research_records (id,slug,title,subtitle,classification,jurisdiction,research_initiated_at,research_status,editorial_status,version,document_json,created_at,created_by,updated_at,updated_by) VALUES ('research-1','synthetic-record','Synthetic Record','Private outline','Investigative Research Record','Synthetic jurisdiction','2026-12-03','in_progress','editorial_review_required',1,'{"schema_version":1}','${now}','editor@example.com','${now}','editor@example.com')`);
+    const privateRecord = await execute(persist, "SELECT publication_status,version FROM research_records WHERE slug='synthetic-record'");
+    pass(privateRecord[0]?.publication_status === "unpublished" && privateRecord[0]?.version === 1, "research record must remain unpublished at rest");
+    await execute(persist, `INSERT INTO research_record_revisions VALUES ('research-rev-1','research-1',1,'{}','{"schema_version":1}','Created private outline','${now}','editor@example.com')`);
+    await execute(persist, `INSERT INTO research_record_revisions VALUES ('research-rev-2','research-1',2,'{}','{"schema_version":1,"introduction":"revision two"}','Updated private outline','${now}','editor@example.com')`);
+    const researchRevisions = await execute(persist, "SELECT revision,document_json FROM research_record_revisions WHERE record_id='research-1' ORDER BY revision");
+    pass(researchRevisions.length === 2 && researchRevisions[0].revision === 1 && researchRevisions[1].document_json.includes("revision two"), "research version snapshots append by revision");
+    await expectSqlFailure("duplicate Research Record revision", persist, `INSERT INTO research_record_revisions VALUES ('research-rev-duplicate','research-1',2,'{}','{}','Duplicate','${now}','editor@example.com')`);
+    count += 1;
+    await expectSqlFailure("immutable Research Record revision update", persist, "UPDATE research_record_revisions SET change_note='rewritten' WHERE id='research-rev-1'");
+    count += 1;
+    await expectSqlFailure("immutable Research Record revision delete", persist, "DELETE FROM research_record_revisions WHERE id='research-rev-1'");
+    count += 1;
+    await expectSqlFailure("published Research Record status", persist, "UPDATE research_records SET publication_status='published' WHERE id='research-1'");
+    count += 1;
+    await expectSqlFailure("orphan Research Record revision", persist, `INSERT INTO research_record_revisions VALUES ('research-rev-orphan','missing-record',1,'{}','{}','Orphan','${now}','editor@example.com')`);
+    count += 1;
+
     const persistence = await import("../src/persistence.js");
     const auditExports = Object.keys(persistence).filter((name) => /Audit/.test(name));
     pass(same(auditExports.sort(), ["createDecisionWithAudit", "createDraftWithAudit", "createIntakeJobWithAudit", "createIntakeWithAudit", "createRetryJobWithAudit", "insertAuditEvent", "listAuditEvents", "recordAnalysisRetryWithAudit", "recordEchoRequestWithAudit"]), "audit helpers must be atomic create or insert/read only");
@@ -212,7 +230,7 @@ async function test() {
     await execute(persist, "INSERT INTO watchdesk_run_lock VALUES ('watchdesk','run-other','2026-08-19T22:01:00.000Z','2026-08-19T22:31:00.000Z') ON CONFLICT(name) DO UPDATE SET run_id=excluded.run_id, acquired_at=excluded.acquired_at, expires_at=excluded.expires_at WHERE watchdesk_run_lock.expires_at <= excluded.acquired_at");
     pass((await execute(persist, "SELECT run_id FROM watchdesk_run_lock"))[0]?.run_id === "run-other", "expired Watchdesk lease must permit bounded recovery");
 
-    expect(count === 42, `Expected 42 persistence scenarios, got ${count}`);
+    expect(count === 49, `Expected 49 persistence scenarios, got ${count}`);
     console.log(`Persistence tests passed: ${count} local D1 scenarios, including constraints, relationships, immutable revisions, and audit safety.`);
   });
 }

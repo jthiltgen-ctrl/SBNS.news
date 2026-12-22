@@ -6,6 +6,7 @@ import { findLatestIntakeBySubmittedUrl } from "./storyqueue-persistence.js";
 import { WATCHDESK_SOURCES } from "../watchdesk/source-registry.js";
 import { createEchoDecision, getEchoStoryState } from "./echo-persistence.js";
 import { echoEligible } from "./echo-runtime.js";
+import { emptyResearchDocument, initialResearchMetadata, validateResearchDocument } from "./research-records.js";
 import {
   createDecisionWithAudit,
   createDraftWithAudit,
@@ -60,6 +61,17 @@ function optionalString(value, name, max) {
   return value.trim() || null;
 }
 
+function optionalDate(value, name, { required = false } = {}) {
+  if (value == null || value === "") {
+    if (required) throw new ApiError(400, "VALIDATION_ERROR", `${name} is required.`);
+    return null;
+  }
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new ApiError(400, "VALIDATION_ERROR", `${name} must be an ISO date or blank.`);
+  const parsed = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== value) throw new ApiError(400, "VALIDATION_ERROR", `${name} must be a valid calendar date.`);
+  return value;
+}
+
 function validateUrl(value) {
   const input = requiredString(value, "submitted_url", 2_048);
   let url;
@@ -74,6 +86,139 @@ async function readJson(request) {
   const text = await request.text();
   if (new TextEncoder().encode(text).length > MAX_BODY) throw new ApiError(413, "BODY_TOO_LARGE", "Request body is too large.");
   try { return JSON.parse(text); } catch { throw new ApiError(400, "INVALID_JSON", "Request body must be valid JSON."); }
+}
+
+async function readResearchJson(request) {
+  const maxBytes = 512_000;
+  const length = Number(request.headers.get("content-length") || 0);
+  if (length > maxBytes) throw new ApiError(413, "BODY_TOO_LARGE", "Research record update is too large.");
+  const text = await request.text();
+  if (new TextEncoder().encode(text).length > maxBytes) throw new ApiError(413, "BODY_TOO_LARGE", "Research record update is too large.");
+  try { return JSON.parse(text); } catch { throw new ApiError(400, "INVALID_JSON", "Request body must be valid JSON."); }
+}
+
+function privateJson(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { ...JSON_HEADERS, "cache-control": "no-store", "x-robots-tag": "noindex, nofollow, noarchive" } });
+}
+
+function recordPayload(row) {
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    subtitle: row.subtitle,
+    classification: row.classification,
+    jurisdiction: row.jurisdiction,
+    research_initiated_at: row.research_initiated_at,
+    last_material_update_at: row.last_material_update_at,
+    last_verified_at: row.last_verified_at,
+    research_status: row.research_status,
+    editorial_status: row.editorial_status,
+    publication_status: row.publication_status,
+    responsible_editor: row.responsible_editor,
+    version: row.version,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    document: JSON.parse(row.document_json),
+  };
+}
+
+function researchMetadata(body) {
+  const value = body?.metadata;
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ApiError(400, "VALIDATION_ERROR", "metadata is required.");
+  if (Object.hasOwn(value, "publication_status")) throw new ApiError(400, "PUBLICATION_LOCKED", "Publication status cannot be changed through the Research Record editor.");
+  const statuses = new Set(["in_progress", "paused", "complete"]);
+  const editorial = new Set(["draft", "editorial_review_required", "editorial_review", "legal_review"]);
+  if (!statuses.has(value.research_status)) throw new ApiError(400, "VALIDATION_ERROR", "research_status is invalid.");
+  if (!editorial.has(value.editorial_status)) throw new ApiError(400, "VALIDATION_ERROR", "editorial_status is invalid.");
+  return {
+    title: requiredString(value.title, "title", 200),
+    subtitle: requiredString(value.subtitle, "subtitle", 300),
+    classification: requiredString(value.classification, "classification", 100),
+    jurisdiction: requiredString(value.jurisdiction, "jurisdiction", 200),
+    last_material_update_at: optionalDate(value.last_material_update_at, "last_material_update_at"),
+    last_verified_at: optionalDate(value.last_verified_at, "last_verified_at"),
+    research_status: value.research_status,
+    editorial_status: value.editorial_status,
+    responsible_editor: optionalString(value.responsible_editor, "responsible_editor", 200),
+  };
+}
+
+async function listResearchRecords(env) {
+  const result = await env.SBNS_DB.prepare("SELECT id, slug, title, subtitle, classification, jurisdiction, research_initiated_at, last_material_update_at, last_verified_at, research_status, editorial_status, publication_status, responsible_editor, version, created_at, updated_at FROM research_records ORDER BY updated_at DESC LIMIT 100").all();
+  return privateJson({ ok: true, records: result.results || [] });
+}
+
+async function getResearchRecord(env, slug) {
+  return env.SBNS_DB.prepare("SELECT * FROM research_records WHERE slug = ?").bind(slug).first();
+}
+
+function newResearchMetadata(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new ApiError(400, "VALIDATION_ERROR", "A record identity is required.");
+  if (Object.hasOwn(body, "publication_status")) throw new ApiError(400, "PUBLICATION_LOCKED", "Publication status is fixed as unpublished.");
+  const slug = requiredString(body.slug, "slug", 80).toLowerCase();
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new ApiError(400, "VALIDATION_ERROR", "slug must contain lowercase letters, numbers, and single hyphens.");
+  const date = optionalDate(body.research_initiated_at, "research_initiated_at", { required: true });
+  return {
+    slug,
+    title: requiredString(body.title, "title", 200),
+    subtitle: requiredString(body.subtitle, "subtitle", 300),
+    classification: requiredString(body.classification, "classification", 100),
+    jurisdiction: requiredString(body.jurisdiction, "jurisdiction", 200),
+    research_initiated_at: date,
+    last_material_update_at: optionalDate(body.last_material_update_at, "last_material_update_at"),
+    last_verified_at: optionalDate(body.last_verified_at, "last_verified_at"),
+    responsible_editor: optionalString(body.responsible_editor, "responsible_editor", 200),
+  };
+}
+
+async function createResearchRecord(env, actor, input) {
+  const metadata = initialResearchMetadata(input);
+  const existing = await env.SBNS_DB.prepare("SELECT * FROM research_records WHERE slug = ?").bind(input.slug).first();
+  if (existing) return privateJson({ ok: true, created: false, record: recordPayload(existing) });
+  const document = emptyResearchDocument();
+  const createdAt = now();
+  const recordId = opaqueId("research");
+  const revisionId = opaqueId("research_revision");
+  const auditRecord = { id: opaqueId("audit"), actor_type: actor.actorType, actor_id: actor.actorId, action: "research_record.created", entity_type: "research_record", entity_id: recordId, metadata_json: JSON.stringify({ slug: input.slug, publication_status: "unpublished" }), created_at: createdAt };
+  await env.SBNS_DB.batch([
+    env.SBNS_DB.prepare("INSERT INTO research_records (id, slug, title, subtitle, classification, jurisdiction, research_initiated_at, last_material_update_at, last_verified_at, research_status, editorial_status, publication_status, responsible_editor, version, document_json, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpublished', ?, 1, ?, ?, ?, ?, ?)").bind(recordId, input.slug, metadata.title, metadata.subtitle, metadata.classification, metadata.jurisdiction, metadata.research_initiated_at, metadata.last_material_update_at, metadata.last_verified_at, metadata.research_status, metadata.editorial_status, metadata.responsible_editor, JSON.stringify(document), createdAt, actor.actorId, createdAt, actor.actorId),
+    env.SBNS_DB.prepare("INSERT INTO research_record_revisions (id, record_id, revision, metadata_json, document_json, change_note, created_at, created_by) VALUES (?, ?, 1, ?, ?, ?, ?, ?)").bind(revisionId, recordId, JSON.stringify({ ...metadata, publication_status: "unpublished" }), JSON.stringify(document), "Created the private Research Record outline.", createdAt, actor.actorId),
+    env.SBNS_DB.prepare("INSERT INTO audit_events (id, actor_type, actor_id, action, entity_type, entity_id, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(auditRecord.id, auditRecord.actor_type, auditRecord.actor_id, auditRecord.action, auditRecord.entity_type, auditRecord.entity_id, auditRecord.metadata_json, auditRecord.created_at),
+  ]);
+  const created = await env.SBNS_DB.prepare("SELECT * FROM research_records WHERE slug = ?").bind(input.slug).first();
+  return privateJson({ ok: true, created: true, record: recordPayload(created) }, 201);
+}
+
+async function saveResearchRecord(request, env, actor, slug) {
+  const current = await getResearchRecord(env, slug);
+  if (!current) throw new ApiError(404, "NOT_FOUND", "Research Record has not been initialized.");
+  const body = await readResearchJson(request);
+  if (!Number.isSafeInteger(body?.expected_version) || body.expected_version < 1) throw new ApiError(400, "VALIDATION_ERROR", "expected_version is required.");
+  if (body.expected_version !== current.version) throw new ApiError(409, "VERSION_CONFLICT", "This record changed in another session. Reload the latest version before saving.");
+  const metadata = researchMetadata(body);
+  const documentError = validateResearchDocument(body.document);
+  if (documentError) throw new ApiError(400, "VALIDATION_ERROR", documentError);
+  const changeNote = requiredString(body.change_note, "change_note", 2_000);
+  const createdAt = now();
+  const nextVersion = current.version + 1;
+  const revisionId = opaqueId("research_revision");
+  const auditRecord = { id: opaqueId("audit"), actor_type: actor.actorType, actor_id: actor.actorId, action: "research_record.revised", entity_type: "research_record", entity_id: current.id, metadata_json: JSON.stringify({ slug: current.slug, version: nextVersion, change_note: changeNote }), created_at: createdAt };
+  await env.SBNS_DB.batch([
+    env.SBNS_DB.prepare("UPDATE research_records SET title = ?, subtitle = ?, classification = ?, jurisdiction = ?, last_material_update_at = ?, last_verified_at = ?, research_status = ?, editorial_status = ?, responsible_editor = ?, version = version + 1, document_json = ?, updated_at = ?, updated_by = ? WHERE id = ? AND version = ? AND publication_status = 'unpublished'").bind(metadata.title, metadata.subtitle, metadata.classification, metadata.jurisdiction, metadata.last_material_update_at, metadata.last_verified_at, metadata.research_status, metadata.editorial_status, metadata.responsible_editor, JSON.stringify(body.document), createdAt, actor.actorId, current.id, current.version),
+    env.SBNS_DB.prepare("INSERT INTO research_record_revisions (id, record_id, revision, metadata_json, document_json, change_note, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(revisionId, current.id, nextVersion, JSON.stringify({ ...metadata, publication_status: "unpublished" }), JSON.stringify(body.document), changeNote, createdAt, actor.actorId),
+    env.SBNS_DB.prepare("INSERT INTO audit_events (id, actor_type, actor_id, action, entity_type, entity_id, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(auditRecord.id, auditRecord.actor_type, auditRecord.actor_id, auditRecord.action, auditRecord.entity_type, auditRecord.entity_id, auditRecord.metadata_json, auditRecord.created_at),
+  ]);
+  const updated = await getResearchRecord(env, slug);
+  if (updated.version !== nextVersion) throw new ApiError(409, "VERSION_CONFLICT", "This record changed in another session. Reload the latest version before saving.");
+  return privateJson({ ok: true, record: recordPayload(updated) });
+}
+
+async function researchRecordRevisions(env, slug) {
+  const row = await getResearchRecord(env, slug);
+  if (!row) throw new ApiError(404, "NOT_FOUND", "Research Record has not been initialized.");
+  const result = await env.SBNS_DB.prepare("SELECT revision, change_note, created_at, created_by FROM research_record_revisions WHERE record_id = ? ORDER BY revision DESC LIMIT 100").bind(row.id).all();
+  return privateJson({ ok: true, revisions: result.results || [] });
 }
 
 async function hash(text) {
@@ -335,6 +480,26 @@ async function runWatchdesk(request, env, actor, executeWatchdesk) {
 async function route(request, env, actor, executeWatchdesk) {
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/api/admin/session") return json({ ok: true, actor: { role: "editor", email: actor.email } });
+  if (url.pathname === "/api/admin/research-records") {
+    if (request.method === "GET") return listResearchRecords(env);
+    if (request.method === "POST") return createResearchRecord(env, actor, newResearchMetadata(await readJson(request)));
+    throw new ApiError(405, "METHOD_NOT_ALLOWED", "Research Records accept GET or POST.");
+  }
+  const researchRecordMatch = url.pathname.match(/^\/api\/admin\/research-records\/([^/]+)(?:\/(revisions))?$/);
+  if (researchRecordMatch) {
+    const slug = decodeURIComponent(researchRecordMatch[1]);
+    if (researchRecordMatch[2]) {
+      if (request.method !== "GET") throw new ApiError(405, "METHOD_NOT_ALLOWED", "Revision history is read-only.");
+      return researchRecordRevisions(env, slug);
+    }
+    if (request.method === "GET") {
+      const record = await getResearchRecord(env, slug);
+      if (!record) throw new ApiError(404, "NOT_FOUND", "Research Record has not been initialized.");
+      return privateJson({ ok: true, record: recordPayload(record) });
+    }
+    if (request.method === "PUT") return saveResearchRecord(request, env, actor, slug);
+    throw new ApiError(405, "METHOD_NOT_ALLOWED", "Research Record accepts GET or PUT.");
+  }
   if (request.method === "GET" && url.pathname === "/api/admin/watchdesk/status") return json({ ok: true, schedule_configured: true, cron_utc: WATCHDESK_CRON, ...await getWatchdeskStatus(env) });
   if (request.method === "GET" && url.pathname === "/api/admin/watchdesk/sources") return json({ ok: true, ...await listWatchdeskSources(env) });
   if (request.method === "GET" && url.pathname === "/api/admin/discovery/search") {
@@ -394,8 +559,19 @@ export function createAdminHandler({ authenticate = verifyAccessRequest, authent
       const actor = await authenticate(request, env);
       return await route(request, env, actor, executeWatchdesk);
     } catch (error) {
-      if (error?.message === "AUTH_REQUIRED") return json({ ok: false, error: { code: "AUTH_REQUIRED", message: "Authentication required." } }, 401);
-      return errorResponse(error);
+      if (error?.message === "AUTH_REQUIRED") {
+        const denied = { ok: false, error: { code: "AUTH_REQUIRED", message: "Authentication required." } };
+        const isResearchRecordRoute = url.pathname === "/api/admin/research-records" || url.pathname.startsWith("/api/admin/research-records/");
+        return isResearchRecordRoute ? privateJson(denied, 401) : json(denied, 401);
+      }
+      const response = errorResponse(error);
+      if (url.pathname === "/api/admin/research-records" || url.pathname.startsWith("/api/admin/research-records/")) {
+        const headers = new Headers(response.headers);
+        headers.set("cache-control", "no-store");
+        headers.set("x-robots-tag", "noindex, nofollow, noarchive");
+        return new Response(response.body, { status: response.status, headers });
+      }
+      return response;
     }
   };
 }

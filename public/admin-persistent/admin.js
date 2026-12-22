@@ -17,12 +17,16 @@ const watchdeskLive = document.querySelector("#watchdesk-live");
 const discoverySearchForm = document.querySelector("#discovery-search-form");
 const discoverySearchStatus = document.querySelector("#discovery-search-status");
 const discoverySearchResults = document.querySelector("#discovery-search-results");
+const researchRecordStatus = document.querySelector("#research-record-status");
+const researchRecordContent = document.querySelector("#research-record-content");
 const jobLabels = {
   pending_enqueue: "Waiting to queue", queued: "Queued", running: "Analyzing evidence",
   retrying: "Retrying analysis", complete: "Review ready",
   failed: "Analysis failed", dead_letter: "Analysis failed"
 };
 let loadedAssignments = [];
+let loadedResearchRecord = null;
+let researchRecordLoadStarted = false;
 
 function el(tag, value, className) {
   const node = document.createElement(tag);
@@ -674,6 +678,272 @@ async function runWatchdeskNow(dryRun) {
   } finally { watchdeskDry.disabled = false; watchdeskLive.disabled = false; }
 }
 
+function money(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "Not yet established";
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value);
+}
+function researchLedgerSummary(transactions) {
+  const supported = (transactions || []).filter((item) => item && item.causation_assessment === "supported" && !item.duplicate_of && typeof item.amount_paid === "number");
+  const corrective = supported.filter((item) => item.classification === "corrective_legal");
+  if (!corrective.length) return { established: false, gross: null, reimbursements: null, offsets: null, net: null };
+  const sum = (items) => items.reduce((total, item) => total + item.amount_paid, 0);
+  const gross = sum(corrective);
+  const reimbursements = sum(supported.filter((item) => item.classification === "reimbursement"));
+  const offsets = sum(supported.filter((item) => item.classification === "ordinary_cost_offset"));
+  return { established: true, gross, reimbursements, offsets, net: gross - reimbursements - offsets };
+}
+function researchDate(value) { return value || "Not recorded"; }
+function researchSourceLinks(ids, sources) {
+  const links = el("div", null, "research-source-links");
+  const lookup = new Map((sources || []).map((item) => [item.id, item]));
+  (ids || []).forEach((id) => {
+    const source = lookup.get(id);
+    if (source?.source_url) links.append(safeLink(source.source_url, id + " · " + source.title));
+    else links.append(el("span", id, "research-id"));
+  });
+  if (!ids?.length) links.append(el("span", "No source linked."));
+  return links;
+}
+function researchMetric(label, value, note) {
+  const item = el("div", null, "research-metric");
+  item.append(el("span", label), el("strong", value), el("small", note));
+  return item;
+}
+function researchCard(title, rows, emptyText) {
+  const list = el("div", null, "research-cards");
+  if (!rows?.length) { list.append(el("p", emptyText, "research-empty")); return list; }
+  rows.forEach((row) => {
+    const card = el("article", null, "research-card");
+    card.append(el("h4", title(row)));
+    const detail = row.summary || row.notes || row.question || row.text || row.what_changed || row.investigative_purpose;
+    if (detail) card.append(el("p", detail));
+    const metadata = Object.entries(row).filter(([key, value]) => key !== "id" && key !== "title" && key !== "summary" && key !== "notes" && key !== "question" && key !== "text" && key !== "what_changed" && key !== "investigative_purpose" && value != null && value !== "" && !(Array.isArray(value) && !value.length));
+    metadata.forEach(([key, value]) => card.append(el("p", key.replaceAll("_", " ") + ": " + (Array.isArray(value) ? value.join(", ") : String(value)), "research-card-meta")));
+    list.append(card);
+  });
+  return list;
+}
+function researchTable(title, headings, rows, valueFor, emptyText) {
+  const section = el("section", null, "research-subsection");
+  section.append(el("h3", title));
+  if (!rows?.length) { section.append(el("p", emptyText, "research-empty")); return section; }
+  const wrap = el("div", null, "research-table-wrap");
+  const table = el("table", null, "research-table");
+  const head = el("thead"); const headRow = el("tr");
+  headings.forEach((heading) => headRow.append(el("th", heading)));
+  head.append(headRow); table.append(head);
+  const bodyNode = el("tbody");
+  rows.forEach((row) => {
+    const tr = el("tr");
+    valueFor(row).forEach((value) => {
+      const td = el("td");
+      if (value instanceof Node) td.append(value); else td.textContent = value == null || value === "" ? "—" : String(value);
+      tr.append(td);
+    });
+    bodyNode.append(tr);
+  });
+  table.append(bodyNode); wrap.append(table); section.append(wrap); return section;
+}
+function renderEvidenceRegister(documentData, root) {
+  const evidence = [...(documentData.evidence || []), ...(documentData.sources || [])];
+  const query = (root.querySelector("#research-evidence-search")?.value || "").trim().toLowerCase();
+  const classification = root.querySelector("#research-evidence-filter")?.value || "";
+  const rows = evidence.filter((item) => {
+    const matchesText = !query || [item.id, item.title, item.issuing_entity, item.source_url, item.notes, item.authenticity_limitations].some((value) => String(value || "").toLowerCase().includes(query));
+    return matchesText && (!classification || item.classification === classification);
+  });
+  const target = root.querySelector("#research-evidence-results");
+  target.replaceChildren(researchCard((item) => item.title || item.id, rows, "No evidence documents are registered. Do not treat this as proof that no records exist."));
+}
+function renderResearchRecord(record) {
+  loadedResearchRecord = record;
+  researchRecordLoadStarted = true;
+  document.querySelector("#research-record-heading").textContent = record.title;
+  researchRecordStatus.textContent = "Private record loaded · version " + record.version + " · publication status: " + record.publication_status;
+  researchRecordContent.replaceChildren();
+  const metadata = el("div", null, "research-meta-grid");
+  [["Classification", record.classification], ["Jurisdiction", record.jurisdiction], ["Research initiated", researchDate(record.research_initiated_at)], ["Last material update", researchDate(record.last_material_update_at)], ["Last verified", researchDate(record.last_verified_at)], ["Research status", record.research_status.replaceAll("_", " ")], ["Editorial status", record.editorial_status.replaceAll("_", " ")], ["Responsible editor", record.responsible_editor || "Not assigned"], ["Version", record.version]].forEach(([label, value]) => metadata.append(researchMetric(label, String(value), "")));
+  const view = el("article", null, "research-preview");
+  view.id = "research-record-preview";
+  view.append(el("p", "PRIVATE EDITORIAL PREVIEW · NOT PUBLIC", "research-preview-label"), el("h1", record.title), el("p", record.subtitle, "research-subtitle"));
+  const printButton = el("button", "Print private preview"); printButton.type = "button"; printButton.className = "research-print";
+  printButton.addEventListener("click", () => { researchRecordContent.querySelectorAll(".research-section").forEach((item) => { item.open = true; }); window.print(); });
+  view.append(printButton);
+  if (record.document.introduction) view.append(el("p", record.document.introduction, "research-introduction"));
+  const toc = el("nav", null, "research-toc");
+  toc.setAttribute("aria-label", "Research Record contents");
+  toc.append(el("h3", "In this record"));
+  const tocList = el("div", null, "research-toc-list");
+  record.document.sections.forEach((section, index) => {
+    const link = el("a", String(index + 1).padStart(2, "0") + " · " + section.title);
+    link.href = "#research-section-" + section.id;
+    tocList.append(link);
+  });
+  toc.append(tocList);
+  tocList.addEventListener("click", (event) => {
+    const link = event.target.closest("a");
+    if (!link) return;
+    const target = document.querySelector(link.getAttribute("href"));
+    if (target instanceof HTMLDetailsElement) target.open = true;
+  });
+  const ledger = researchLedgerSummary(record.document.financial_transactions);
+  const metrics = el("div", null, "research-at-a-glance");
+  metrics.append(researchMetric("Research status", record.research_status.replaceAll("_", " "), "Current editorial record"));
+  metrics.append(researchMetric("Documented corrective expenditures", money(ledger.established ? ledger.gross : null), "Source-supported paid transactions only"));
+  metrics.append(researchMetric("Evidence entries", String(record.document.evidence.length + record.document.sources.length), "Registered records and source documents"));
+  metrics.append(researchMetric("Records requests", String(record.document.requests.length), "Drafted and submitted requests are shown separately"));
+  const costs = el("section", null, "research-subsection");
+  costs.append(el("h3", "Public Cost Ledger"), el("p", "Financial figures use supported paid transaction amounts, exclude duplicate entries, and show reimbursements and ordinary-cost offsets separately."));
+  const costGrid = el("div", null, "research-cost-grid");
+  [["Gross corrective expenditure", ledger.established ? money(ledger.gross) : "Not yet established"], ["Documented reimbursements", ledger.established ? money(ledger.reimbursements) : "Not yet established"], ["Supported ordinary-cost offsets", ledger.established ? money(ledger.offsets) : "Not yet established"], ["Documented net incremental cost", ledger.established ? money(ledger.net) : "Not yet established"]].forEach(([label, value]) => costGrid.append(researchMetric(label, value, "")));
+  costs.append(costGrid);
+  costs.append(researchTable("Transaction detail", ["Vendor / reference", "Date incurred / paid", "Invoiced / paid", "Classification", "Causation", "Source", "Confidence / recovery"], record.document.financial_transactions, (item) => [item.vendor || "Not recorded", [item.date_incurred || "—", item.date_paid || "—"].join(" / "), money(item.amount_invoiced) + " / " + money(item.amount_paid), item.classification, item.causation_assessment, item.source_id || "No source linked", (item.confidence || "—") + " / " + (item.potential_recoverability || "—")], "No transaction-level expenses have been documented."));
+  const sectionContent = el("div", null, "research-section-list");
+  record.document.sections.forEach((section) => {
+    const details = el("details", null, "research-section");
+    details.id = "research-section-" + section.id;
+    const summary = el("summary");
+    summary.append(el("span", section.title), el("small", section.status.replaceAll("_", " ")));
+    details.append(summary);
+    if (section.body) details.append(el("div", section.body, "research-section-body"));
+    else details.append(el("p", "This section has not been populated from reviewed source material.", "research-empty"));
+    if (section.source_ids.length) details.append(researchSourceLinks(section.source_ids, record.document.sources));
+    sectionContent.append(details);
+  });
+  const evidenceSection = el("section", null, "research-subsection");
+  evidenceSection.id = "research-evidence-library";
+  evidenceSection.append(el("h3", "Evidence library"), el("p", "This register stores references and review metadata. Original documents remain in the approved evidence store and require an individual publication decision."));
+  const evidenceControls = el("div", null, "research-evidence-controls");
+  const searchLabel = el("label", "Search evidence");
+  const searchInput = el("input"); searchInput.id = "research-evidence-search"; searchInput.type = "search"; searchInput.autocomplete = "off"; searchLabel.append(searchInput);
+  const filterLabel = el("label", "Evidence class");
+  const filter = el("select"); filter.id = "research-evidence-filter";
+  [["", "All classes"], ["primary_record", "Primary record"], ["secondary_reporting", "Secondary reporting"], ["extracted_text", "Extracted text"], ["analytical_derivative", "Analytical derivative"], ["internal_memo", "Internal memo"]].forEach(([value, label]) => { const option = el("option", label); option.value = value; filter.append(option); });
+  filterLabel.append(filter); evidenceControls.append(searchLabel, filterLabel);
+  const evidenceResults = el("div"); evidenceResults.id = "research-evidence-results";
+  evidenceSection.append(evidenceControls, evidenceResults);
+  const chronologySection = researchTable("Chronology", ["Date", "Event", "Evidence status", "Sources"], record.document.chronology, (item) => [item.event_date, item.title, item.evidentiary_classification, (item.source_ids || []).join(", ")], "No chronology entries have been registered.");
+  const claimsSection = researchCard((item) => item.text || item.id, record.document.claims, "No consequential claims have been entered.");
+  const hypothesesSection = researchCard((item) => item.hypothesis || item.id, record.document.hypotheses, "No hypothesis has been assessed.");
+  const authoritiesSection = researchCard((item) => item.name || item.id, record.document.legal_authorities, "No legal authority has been entered.");
+  const recoverySection = researchCard((item) => item.name || item.id, record.document.recovery_mechanisms, "No recovery mechanism has been assessed.");
+  const requirementsSection = researchCard((item) => item.requirement || item.id, record.document.evidence_requirements, "No evidence requirements have been registered.");
+  const requestsSection = researchCard((item) => item.title || item.id, record.document.requests.map((item) => ({ ...item, status: item.submitted_at ? item.response_status || "submitted · status not updated" : "draft · not submitted" })), "No public-records requests have been registered. Drafts are not represented as submitted.");
+  const responseSection = researchCard((item) => item.institution || item.id, record.document.responses, "No responses have been requested or received.");
+  const updatesSection = researchCard((item) => item.date ? item.date + " · " + (item.what_changed || item.id) : item.what_changed || item.id, record.document.updates, "No material developments have been entered.");
+  const library = el("div", null, "research-library");
+  library.append(chronologySection);
+  const claimsWrap = el("section", null, "research-subsection"); claimsWrap.append(el("h3", "Claims and counterevidence"), claimsSection); library.append(claimsWrap);
+  const hypothesesWrap = el("section", null, "research-subsection"); hypothesesWrap.append(el("h3", "Competing explanations"), el("p", "Each explanation records support, contrary evidence, missing records, alternatives, and what would be required to reach a stronger conclusion."), hypothesesSection); library.append(hypothesesWrap);
+  const authoritiesWrap = el("section", null, "research-subsection"); authoritiesWrap.append(el("h3", "Legal research library"), authoritiesSection); library.append(authoritiesWrap);
+  const recoveryWrap = el("section", null, "research-subsection"); recoveryWrap.append(el("h3", "Financial recovery and accountability mechanisms"), recoverySection); library.append(recoveryWrap);
+  const requirementsWrap = el("section", null, "research-subsection"); requirementsWrap.append(el("h3", "Outstanding evidence requirements"), requirementsSection); library.append(requirementsWrap);
+  const requestsWrap = el("section", null, "research-subsection"); requestsWrap.append(el("h3", "Public-records request tracker"), requestsSection); library.append(requestsWrap);
+  const responsesWrap = el("section", null, "research-subsection"); responsesWrap.append(el("h3", "Institutional responses and right of reply"), el("p", "No contact is made by this workspace. An absent response is never treated as evidence of misconduct."), responseSection); library.append(responsesWrap);
+  const updatesWrap = el("section", null, "research-subsection"); updatesWrap.append(el("h3", "Research updates and corrections"), updatesSection); library.append(updatesWrap);
+  const editor = document.createElement("details"); editor.className = "research-editor-details";
+  editor.append(el("summary", "Edit structured record · save a new revision"));
+  editor.append(el("p", "The form edits the private D1 record. Saving creates an immutable version snapshot and audit event. Publication status is fixed as unpublished."));
+  const form = document.createElement("form"); form.className = "research-editor-form";
+  const metadataFields = el("div", null, "research-editor-fields");
+  const addInput = (labelText, name, value, type = "text") => {
+    const label = el("label", labelText); const input = document.createElement("input"); input.name = name; input.type = type; input.value = value || ""; label.append(input); metadataFields.append(label);
+  };
+  const addSelect = (labelText, name, options, value) => {
+    const label = el("label", labelText); const select = document.createElement("select"); select.name = name;
+    options.forEach(([optionValue, optionLabel]) => { const option = el("option", optionLabel); option.value = optionValue; option.selected = optionValue === value; select.append(option); });
+    label.append(select); metadataFields.append(label);
+  };
+  addInput("Title", "title", record.title); addInput("Subtitle", "subtitle", record.subtitle); addInput("Classification", "classification", record.classification); addInput("Jurisdiction", "jurisdiction", record.jurisdiction);
+  addInput("Last material update", "last_material_update_at", record.last_material_update_at, "date"); addInput("Last verified", "last_verified_at", record.last_verified_at, "date"); addInput("Responsible editor", "responsible_editor", record.responsible_editor);
+  addSelect("Research status", "research_status", [["in_progress", "In progress"], ["paused", "Paused"], ["complete", "Complete"]], record.research_status);
+  addSelect("Editorial status", "editorial_status", [["draft", "Draft"], ["editorial_review_required", "Editorial review required"], ["editorial_review", "Editorial review"], ["legal_review", "Legal review"]], record.editorial_status);
+  form.append(metadataFields);
+  const introductionLabel = el("label", "Editorial opening");
+  const introductionInput = document.createElement("textarea"); introductionInput.name = "introduction"; introductionInput.rows = 5; introductionInput.value = record.document.introduction; introductionLabel.append(introductionInput); form.append(introductionLabel);
+  const sectionEditors = el("div", null, "research-section-editors");
+  record.document.sections.forEach((section) => {
+    const details = document.createElement("details"); details.className = "research-section-edit";
+    details.append(el("summary", section.title));
+    const statusLabel = el("label", "Section status"); const statusSelect = document.createElement("select"); statusSelect.name = "section-status:" + section.id;
+    [["not_started", "Not started"], ["draft", "Draft"], ["reviewed", "Reviewed"], ["complete", "Complete"]].forEach(([value, label]) => { const option = el("option", label); option.value = value; option.selected = section.status === value; statusSelect.append(option); });
+    statusLabel.append(statusSelect); details.append(statusLabel);
+    const bodyLabel = el("label", "Section notes"); const bodyInput = document.createElement("textarea"); bodyInput.name = "section-body:" + section.id; bodyInput.rows = 7; bodyInput.value = section.body; bodyLabel.append(bodyInput); details.append(bodyLabel);
+    sectionEditors.append(details);
+  });
+  form.append(sectionEditors);
+  const advanced = document.createElement("details"); advanced.className = "research-advanced-json";
+  advanced.append(el("summary", "Advanced: edit structured source, evidence, request, and ledger data"));
+  advanced.append(el("p", "This contains the complete structured record. Evidence IDs, source references, cost fields, and request states are validated by the server when saved."));
+  const documentLabel = el("label", "Complete record JSON");
+  const documentInput = document.createElement("textarea"); documentInput.name = "document"; documentInput.spellcheck = false; documentInput.autocapitalize = "off"; documentInput.autocomplete = "off"; documentInput.value = JSON.stringify(record.document, null, 2); documentLabel.append(documentInput); advanced.append(documentLabel); form.append(advanced);
+  let rawDocumentEdited = false; documentInput.addEventListener("input", () => { rawDocumentEdited = true; });
+  const changeLabel = el("label", "Revision note"); const changeInput = document.createElement("textarea"); changeInput.name = "change_note"; changeInput.required = true; changeInput.maxLength = 2000; changeInput.rows = 3; changeLabel.append(changeInput); form.append(changeLabel);
+  const save = el("button", "Save new revision"); save.type = "submit"; form.append(save);
+  const saveStatus = el("p", null, "research-save-status"); saveStatus.setAttribute("role", "status"); saveStatus.setAttribute("aria-live", "polite"); form.append(saveStatus);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault(); save.disabled = true; saveStatus.textContent = "Validating and saving…";
+    try {
+      const values = new FormData(form);
+      const documentValue = rawDocumentEdited ? JSON.parse(values.get("document")) : structuredClone(record.document);
+      documentValue.introduction = values.get("introduction");
+      documentValue.sections = documentValue.sections.map((section) => ({ ...section, status: values.get("section-status:" + section.id), body: values.get("section-body:" + section.id) }));
+      const result = await api("/api/admin/research-records/" + encodeURIComponent(record.slug), { method: "PUT", body: JSON.stringify({ expected_version: record.version, metadata: Object.fromEntries(["title", "subtitle", "classification", "jurisdiction", "last_material_update_at", "last_verified_at", "responsible_editor", "research_status", "editorial_status"].map((key) => [key, values.get(key) || null])), document: documentValue, change_note: values.get("change_note") }) });
+      renderResearchRecord(result.record);
+    } catch (error) { saveStatus.textContent = error instanceof SyntaxError ? "Structured record JSON is invalid. Correct the JSON and try again." : error.message; save.disabled = false; }
+  });
+  editor.append(form);
+  const history = el("section", null, "research-subsection research-history"); history.append(el("h3", "Version history"), el("p", "Loading revisions…"));
+  researchRecordContent.append(metadata, metrics, view, toc, costs, sectionContent, evidenceSection, library, editor, history);
+  renderEvidenceRegister(record.document, researchRecordContent);
+  researchRecordContent.querySelector("#research-evidence-search").addEventListener("input", () => renderEvidenceRegister(record.document, researchRecordContent));
+  researchRecordContent.querySelector("#research-evidence-filter").addEventListener("change", () => renderEvidenceRegister(record.document, researchRecordContent));
+  api("/api/admin/research-records/" + encodeURIComponent(record.slug) + "/revisions").then((result) => {
+    history.replaceChildren(el("h3", "Version history"));
+    history.append(researchTable("Saved versions", ["Revision", "Saved", "Editor", "Change note"], result.revisions, (item) => [item.revision, date(item.created_at), item.created_by, item.change_note], "No saved versions."));
+  }).catch((error) => history.append(el("p", "Version history unavailable: " + error.message)));
+}
+async function loadResearchRecord(slug) {
+  researchRecordContent.replaceChildren();
+  researchRecordStatus.textContent = slug ? "Loading private record…" : "Loading private record list…";
+  try {
+    const listing = await api("/api/admin/research-records");
+    if (!listing.records.length) {
+      researchRecordStatus.textContent = "No private research record has been initialized in this database.";
+      const card = el("section", null, "panel research-create-panel");
+      card.append(el("h3", "Create an unpublished Research Record"), el("p", "This stores record metadata and an empty section outline. It adds no findings, evidence files, submitted requests, or financial amounts."));
+      const form = document.createElement("form"); form.className = "research-create-form";
+      const fields = [["Record slug", "slug", "text"], ["Title", "title", "text"], ["Subtitle", "subtitle", "text"], ["Classification", "classification", "text"], ["Jurisdiction", "jurisdiction", "text"], ["Research initiation date", "research_initiated_at", "date"], ["Responsible editor", "responsible_editor", "text"]];
+      fields.forEach(([labelText, name, type]) => { const label = el("label", labelText); const input = document.createElement("input"); input.name = name; input.type = type; input.required = name !== "responsible_editor"; if (name === "slug") input.pattern = "[a-z0-9]+(?:-[a-z0-9]+)*"; if (name === "research_initiated_at") input.max = new Date().toISOString().slice(0, 10); label.append(input); form.append(label); });
+      const button = el("button", "Create unpublished record outline"); button.type = "submit"; form.append(button);
+      const createStatus = el("p", null, "research-save-status"); createStatus.setAttribute("role", "status"); createStatus.setAttribute("aria-live", "polite"); form.append(createStatus);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault(); button.disabled = true; createStatus.textContent = "Creating protected record…";
+        try {
+          const values = Object.fromEntries(new FormData(form));
+          const created = await api("/api/admin/research-records", { method: "POST", body: JSON.stringify(values) });
+          renderResearchRecord(created.record);
+        } catch (createError) { createStatus.textContent = createError.message; button.disabled = false; }
+      });
+      card.append(form); researchRecordContent.append(card); return;
+    }
+    const selected = listing.records.find((item) => item.slug === slug) || listing.records[0];
+    const result = await api("/api/admin/research-records/" + encodeURIComponent(selected.slug));
+    renderResearchRecord(result.record);
+    if (listing.records.length > 1) {
+      const picker = el("nav", null, "research-record-picker"); picker.setAttribute("aria-label", "Research records");
+      listing.records.forEach((item) => { const button = el("button", item.title); button.type = "button"; button.setAttribute("aria-current", item.slug === selected.slug ? "true" : "false"); button.addEventListener("click", () => loadResearchRecord(item.slug)); picker.append(button); });
+      researchRecordContent.prepend(picker);
+    }
+  } catch (error) {
+    researchRecordStatus.textContent = "Research Record could not be loaded: " + error.message;
+  }
+}
+function openResearchRecord() {
+  show("research-record-view", "#research-record-heading");
+  if (!researchRecordLoadStarted) loadResearchRecord();
+}
+
 watchdeskDry.addEventListener("click", () => runWatchdeskNow(true));
 watchdeskLive.addEventListener("click", () => runWatchdeskNow(false));
 discoverySearchForm.addEventListener("submit", async (event) => {
@@ -704,6 +974,8 @@ discoverySearchForm.addEventListener("submit", async (event) => {
   finally { submit.disabled = false; }
 });
 document.querySelector("#new-intake").addEventListener("click", () => show("new-view", "#new-heading"));
+document.querySelector("#open-research-record").addEventListener("click", (event) => { event.preventDefault(); openResearchRecord(); });
+document.querySelector("#open-research-record-mobile").addEventListener("click", openResearchRecord);
 document.querySelectorAll(".back").forEach((button) => button.addEventListener("click", () => loadQueue().then(() => document.querySelector("#assignment-heading").focus()).catch((error) => { queueStatus.textContent = error.message; })));
 document.querySelector("#queue-search").addEventListener("input", renderQueue);
 document.querySelector("#origin-filter").addEventListener("change", renderQueue);
