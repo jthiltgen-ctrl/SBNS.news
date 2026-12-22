@@ -462,6 +462,7 @@ const canonical = await request(canonicalPath);
 assert(canonical.status === 200, "Canonical story path did not serve its static asset");
 assert(assetRequests.length === 1, "Canonical story path did not reach the asset binding exactly once");
 assert(new URL(assetRequests[0].url).pathname === canonicalPath, "Canonical asset request path changed");
+assert(!/lovers[- ]lane/i.test(adminPersistentHtml), "Public-packaged admin HTML must not include a case-specific record identity");
 
 for (const variant of [`${canonicalPath}/`, `${canonicalPath}/index.html`, `${canonicalPath}.html`]) {
   const response = await request(`${variant}?from=test`);
@@ -487,6 +488,8 @@ const health = await request("/api/health");
 assert(health.status === 200, "Public health route regressed");
 const healthBody = await health.json();
 assert(healthBody.version === "v1.5 production", "Public health identity regressed");
+const privateResearchRoute = await request("/api/admin/research-records");
+assert(privateResearchRoute.status === 404, "Public Worker must not expose private Research Record API");
 
 const homepage = await request("/");
 assert(homepage.status === 200, "Homepage asset routing regressed");

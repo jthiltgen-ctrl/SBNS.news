@@ -152,6 +152,12 @@ See `docs/WATCHDESK-SOURCE-PORTFOLIO.md`.
 
 Migration `0006_watchdesk_source_learning.sql` adds durable source-candidate state.
 
+Migration `0007_private_research_records.sql` adds an editor-only, unpublished
+Research Record store to the existing admin D1 database. It is not an intake,
+story draft, public publication, public API response, or static content file.
+Each record uses the established Access-authenticated admin API, revision
+snapshots, and audit log.
+
 The purpose is to let the Newsroom learn naturally from editorial work rather than requiring every useful source to be anticipated in a static registry.
 
 A source host can become an **eligible learned-source candidate** only after a submitted story is successfully analyzed and the result is stronger than a reject with an unverified source state.

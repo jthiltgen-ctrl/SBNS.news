@@ -154,9 +154,9 @@ class LocalD1 {
 }
 const localDb = new LocalD1();
 try {
-  for (const file of ["0001_editorial_foundation.sql", "0002_admin_queue.sql", "0003_live_analysis.sql", "0004_watchdesk_runs.sql", "0005_echo_durable_contracts.sql", "0006_watchdesk_source_learning.sql"])
+  for (const file of ["0001_editorial_foundation.sql", "0002_admin_queue.sql", "0003_live_analysis.sql", "0004_watchdesk_runs.sql", "0005_echo_durable_contracts.sql", "0006_watchdesk_source_learning.sql", "0007_private_research_records.sql"])
     localDb.sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8"));
-  pass(localDb.sqlite.prepare("SELECT value FROM sbns_meta WHERE key='schema_version'").get().value === "6", "isolated integration database is schema v6");
+  pass(localDb.sqlite.prepare("SELECT value FROM sbns_meta WHERE key='schema_version'").get().value === "7", "isolated integration database is schema v7");
   localDb.sqlite.prepare(`INSERT INTO intakes (id,origin,submitted_url,submitted_at,status,analysis_status,created_at,updated_at)
     VALUES (?,?,?,?,'queued','queued',?,?)`).run(intake.id, intake.origin, intake.submitted_url, intake.submitted_at, AT, AT);
   localDb.sqlite.prepare(`INSERT INTO analysis_jobs (id,intake_id,job_type,state,created_at,updated_at)

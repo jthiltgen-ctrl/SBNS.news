@@ -40,7 +40,7 @@ assert.equal(draftZero({ ...supportedAnalysis, claims: supportedAnalysis.claims.
 const html = readFileSync(new URL("../public/admin-persistent/index.html", import.meta.url), "utf8");
 const js = readFileSync(new URL("../public/admin-persistent/admin.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../public/admin-persistent/admin.css", import.meta.url), "utf8");
-for (const id of ["queue-search", "status-filter", "origin-filter", "new-intake", "watchdesk-dry", "watchdesk-live", "watchdesk-metrics", "watchdesk-sources", "watchdesk-history", "discovery-search-form", "discovery-search-query", "discovery-search-results"]) {
+for (const id of ["queue-search", "status-filter", "origin-filter", "new-intake", "watchdesk-dry", "watchdesk-live", "watchdesk-metrics", "watchdesk-sources", "watchdesk-history", "discovery-search-form", "discovery-search-query", "discovery-search-results", "open-research-record", "open-research-record-mobile", "research-record-view", "research-record-status", "research-record-content"]) {
   assert.match(html, new RegExp('id="' + id + '"'));
 }
 assert.match(html, /<option value="active" selected>/);
@@ -61,6 +61,12 @@ assert.match(js, /observed condition is not attributable failure/i);
 assert.match(js, /window\.confirm\(/);
 assert.match(js, /dry_run: dryRun/);
 assert.match(js, /data\.intake\.id/);
+assert.match(js, /api\/admin\/research-records/);
+assert.match(js, /encodeURIComponent\(record\.slug\)/);
+assert.match(js, /Save new revision/);
+assert.match(js, /Not yet established/);
+assert.match(js, /Drafts are not represented as submitted/);
+assert.match(js, /PRIVATE EDITORIAL PREVIEW · NOT PUBLIC/);
 assert.match(js, /textContent/);
 assert.doesNotMatch(js, /\.innerHTML\s*=/);
 assert.match(js, /echoFailureFields\(latestFailure\)/);
@@ -80,4 +86,11 @@ assert.match(css, /prefers-reduced-motion/);
 assert.match(css, /max-width: 1160px/);
 assert.match(css, /max-width: 760px/);
 assert.match(css, /max-width: 520px/);
+assert.match(css, /@media print/);
+assert.match(css, /research-editor-fields/);
+assert.doesNotMatch(html + js + css, /lovers[- ]lane/i, "case-specific record identity must not be embedded in static admin assets");
+for (const file of ["../public/index.html", "../public/sitemap.xml", "../public/feed.xml", "../public/stories.json"]) {
+  const publicText = readFileSync(new URL(file, import.meta.url), "utf8");
+  assert.doesNotMatch(publicText, /lovers[- ]lane/i, `unpublished record leaked into ${file}`);
+}
 console.log("Admin UI state, governance, structure, and responsive checks passed.");

@@ -57,7 +57,7 @@ async function check() {
 async function bridgeIntegration() {
   const db = new LocalD1();
   try {
-    for (const file of ["0001_editorial_foundation.sql", "0002_admin_queue.sql", "0003_live_analysis.sql", "0004_watchdesk_runs.sql", "0005_echo_durable_contracts.sql", "0006_watchdesk_source_learning.sql"])
+    for (const file of ["0001_editorial_foundation.sql", "0002_admin_queue.sql", "0003_live_analysis.sql", "0004_watchdesk_runs.sql", "0005_echo_durable_contracts.sql", "0006_watchdesk_source_learning.sql", "0007_private_research_records.sql"])
       db.sqlite.exec(await readFile(path.join(ROOT, "migrations", file), "utf8"));
     const sent = [];
     const env = { SBNS_DB: db, STORYQUEUE_INGEST_TOKEN: "synthetic-bridge-token", STORYQUEUE_ALLOWED_SENDERS: "fixture@example.test",
