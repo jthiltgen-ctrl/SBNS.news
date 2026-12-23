@@ -64,6 +64,11 @@ const [
     readFile(new URL("../public/admin-persistent/index.html", import.meta.url), "utf8"),
   ]);
 
+const [researchPageHtml, sitemapText] = await Promise.all([
+  readFile(new URL("../public/research/lovers-lane.html", import.meta.url), "utf8"),
+  readFile(new URL("../public/sitemap.xml", import.meta.url), "utf8"),
+]);
+
 for (const color of ["#0b0b0d", "#4b4f56", "#9aa0a6", "#f8f7f4", "#c8102e", "#d9d9d6"]) {
   assert(styles.includes(color), `Canonical brand color ${color} is missing from the public stylesheet`);
 }
@@ -153,7 +158,10 @@ for (const html of [homepageHtml, storyHtml]) {
 }
 const homepageFollow = homepageHtml.match(/<details class="follow-control"[\s\S]*?<\/details>/)?.[0];
 const storyFollow = storyHtml.match(/<details class="follow-control"[\s\S]*?<\/details>/)?.[0];
-assert(homepageFollow && homepageFollow === storyFollow, "Homepage and story pages use different Follow treatments");
+assert(
+  homepageFollow?.replace(/\r\n?/g, "\n") === storyFollow?.replace(/\r\n?/g, "\n"),
+  "Homepage and story pages use different Follow treatments",
+);
 assert(rssText.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"'), "Canonical RSS structure is missing");
 assert((rssText.match(/<item>/g) || []).length === reportingStories.length, "RSS item count differs from published reporting");
 for (const story of reportingStories) {
@@ -462,6 +470,46 @@ const canonical = await request(canonicalPath);
 assert(canonical.status === 200, "Canonical story path did not serve its static asset");
 assert(assetRequests.length === 1, "Canonical story path did not reach the asset binding exactly once");
 assert(new URL(assetRequests[0].url).pathname === canonicalPath, "Canonical asset request path changed");
+const researchPath = "/research/lovers-lane";
+assert(
+  researchPageHtml.includes('<meta name="robots" content="noindex, nofollow, noarchive" />'),
+  "Unlisted research page is missing its robots directive",
+);
+assert(!homepageHtml.includes(researchPath), "Unlisted research page must not be linked from the homepage");
+assert(!sitemapText.includes(researchPath), "Unlisted research page must not appear in the sitemap");
+assert(!feedText.includes(researchPath) && !rssText.includes(researchPath), "Unlisted research page leaked into a public story feed");
+assert(!robotsTxt.includes("Disallow: /research"), "Crawler access to the unlisted page is blocked before its noindex directive can be read");
+
+const researchResponse = await request(researchPath);
+assert(researchResponse.status === 200, "Unlisted research page did not serve its static asset");
+assert(
+  researchResponse.headers.get("x-robots-tag") === "noindex, nofollow, noarchive",
+  "Unlisted research response is missing its X-Robots-Tag header",
+);
+assert(researchResponse.headers.get("cache-control") === "no-store", "Unlisted research response must not be cached");
+assert(
+  new URL(assetRequests[1].url).pathname === "/research/lovers-lane.html",
+  "Canonical research route did not resolve to its explicit static asset",
+);
+
+for (const variant of ["/research", "/research/", "/research/lovers-lane/", "/research/lovers-lane/index.html"]) {
+  const response = await request(variant + "?from=test");
+  assert(response.status === 308, variant + " did not redirect to the canonical research URL");
+  assert(
+    response.headers.get("location") === "https://shockedbutnotsurprised.news" + researchPath + "?from=test",
+    variant + " did not preserve its query while redirecting",
+  );
+}
+
+for (const unknownPath of ["/research/other", "/research/lovers-lane/extra"]) {
+  const response = await request(unknownPath);
+  assert(response.status === 404, unknownPath + " did not return a genuine research-route 404");
+}
+assert(assetRequests.length === 2, "An unknown research path reached the SPA asset fallback");
+const researchMethodResponse = await request(researchPath, { method: "POST" });
+assert(researchMethodResponse.status === 405, "Unsupported research-page method did not return 405");
+assert(researchMethodResponse.headers.get("allow") === "GET, HEAD", "Research 405 response is missing Allow");
+
 
 for (const variant of [`${canonicalPath}/`, `${canonicalPath}/index.html`, `${canonicalPath}.html`]) {
   const response = await request(`${variant}?from=test`);
@@ -477,7 +525,7 @@ for (const unknownPath of ["/story/not-a-published-story", "/story", "/story/"])
   const response = await request(unknownPath);
   assert(response.status === 404, `${unknownPath} did not return a genuine 404`);
 }
-assert(assetRequests.length === 1, "An unknown story path reached the SPA asset fallback");
+assert(assetRequests.length === 2, "An unknown story path reached the SPA asset fallback");
 
 const methodResponse = await request(canonicalPath, { method: "POST" });
 assert(methodResponse.status === 405, "Unsupported story method did not return 405");
@@ -490,8 +538,8 @@ assert(healthBody.version === "v1.5 production", "Public health identity regress
 
 const homepage = await request("/");
 assert(homepage.status === 200, "Homepage asset routing regressed");
-assert(assetRequests.length === 2, "Homepage did not pass through to the asset binding");
+assert(assetRequests.length === 3, "Homepage did not pass through to the asset binding");
 
 console.log(
-  "Public reader tests passed: FAA Receipt/Number pilot, source-linked qualifications, nine-part transparency copy, initial-HTML reporting, progressive refresh preservation, Prototype isolation, accountability, canonical identity, accessibility media, routing, health, and homepage pass-through.",
+  "Public reader tests passed: FAA evidence pilot, source-linked qualifications, public transparency, unlisted research page noindex and routing, Prototype isolation, accessibility, story routes, health, and homepage pass-through.",
 );
