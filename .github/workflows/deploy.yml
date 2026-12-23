@@ -83,3 +83,33 @@ jobs:
           done
           echo "Public health did not reach the expected version."
           exit 1
+
+      - name: Verify unlisted Lovers Lane presentation
+        shell: bash
+        run: |
+          for attempt in {1..10}; do
+            if node --input-type=module -e '
+              const response = await fetch(process.argv[1], {
+                headers: { "Cache-Control": "no-cache" },
+              });
+              const html = await response.text();
+              if (
+                response.status !== 200 ||
+                response.headers.get("x-robots-tag") !== "noindex, nofollow, noarchive" ||
+                response.headers.get("cache-control") !== "no-store" ||
+                !html.includes("Lovers Lane") ||
+                !html.includes("Not yet established") ||
+                !html.includes("name=\"robots\" content=\"noindex, nofollow, noarchive\"")
+              ) {
+                throw new Error("Unexpected presentation response: " + response.status);
+              }
+              console.log("Verified unlisted presentation at " + new URL(process.argv[1]).origin);
+            ' "https://shockedbutnotsurprised.news/research/lovers-lane?run=$GITHUB_RUN_ID&attempt=$attempt"; then
+              exit 0
+            fi
+            echo "Waiting for public-domain presentation propagation ($attempt/10)."
+            sleep 3
+          done
+          echo "The unlisted presentation did not reach the expected public-domain response."
+          exit 1
+

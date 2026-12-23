@@ -8,7 +8,7 @@
     "binding": "ASSETS",
     "directory": "./public",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/story", "/story/*"]
+    "run_worker_first": ["/api/*", "/research", "/research/*", "/story", "/story/*"]
   },
   "observability": {
     "enabled": true
@@ -22,3 +22,4 @@
     }
   ]
 }
+
